@@ -39,7 +39,9 @@ O script utiliza apenas ferramentas nativas do ecossistema Google Cloud e Linux:
 > ### ⚠️ REGRA DE OURO DAS APIS
 > As APIs abaixo **devem ser habilitadas no PROJETO EXECUTOR** (ou seja, o projeto configurado como ativo no seu terminal/Cloud SDK através de `gcloud config set project <PROJECT_ID>`).
 > 
-> As requisições feitas pelo SDK e ferramentas de linha de comando utilizam o projeto local para cobrança de cota de telemetria das chamadas, mesmo quando a varredura está consultando dados de outros projetos ou da organização.
+> O Cloud SDK utiliza o projeto local como *Quota Project* apenas para gerenciar o limite de requisições por minuto (rate limits / QPS da API), mesmo quando a varredura estiver inspecionando recursos de outros projetos ou de toda a organização.
+> 
+> 💡 **Custo Financeiro ZERO:** A execução deste script **não gera cobranças nem custos financeiros**. Todas as operações executadas são chamadas de leitura do plano de controle (*control plane*), que são gratuitas no GCP.
 
 Habilite as APIs no seu projeto executor executando:
 
@@ -184,6 +186,7 @@ O arquivo é salvo automaticamente no padrão:
 
 - **Totalmente Local**: O processamento das chaves é realizado em memória via subprocesso Python local. Nenhuma informação de chave, projeto ou organização é enviada para servidores de terceiros.
 - **Apenas Leitura**: Nenhuma operação de escrita, modificação ou remoção é executada no ambiente do GCP.
+- **Custo Zero**: As consultas às APIs de administração e gerenciamento do Google Cloud são gratuitas e não geram encargos financeiros na fatura.
 
 ---
 
