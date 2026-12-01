@@ -1,0 +1,11 @@
+# Relatorios e arquivos temporarios gerados pelo scan
+*.csv
+*tmp*
+orgs_tmp.txt
+final_scan_tmp.csv
+
+# Logs e arquivos de sistema
+*.log
+.DS_Store
+*.swp
+*~

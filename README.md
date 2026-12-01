@@ -1,0 +1,192 @@
+# GCP API Key Security Scanner 🔍
+
+Ferramenta open-source para auditoria de segurança (CSPM) e governança financeira (FinOps) no Google Cloud Platform (GCP). O script varre organizações, listas de projetos ou projetos individuais, identifica chaves de API mal configuradas e classifica o nível de risco — com foco crítico na prevenção de vazamento e abuso de APIs de **Inteligência Artificial Generativa (Gemini API e Vertex AI)**.
+
+---
+
+## 🎯 Por que esta ferramenta é necessária?
+
+Chaves de API do Google Cloud que não possuem restrições de aplicação (IPs, referrers HTTP, apps móveis) ou restrições de serviços podem ser extraídas e utilizadas indevidamente por qualquer atacante.
+
+Com a popularização de APIs de IA Generativa (`generativelanguage.googleapis.com`, `aiplatform.googleapis.com`), uma chave desprotegida pode resultar em **custos exorbitantes em poucos minutos** e exfiltração de cotas. Este scanner correlaciona as restrições da chave com as APIs de IA ativas no projeto para apontar riscos críticos de forma imediata.
+
+---
+
+## 🚦 Matriz de Classificação de Risco
+
+| Nível de Risco | Descrição | Cenário Identificado |
+| :--- | :--- | :--- |
+| **`1-CRÍTICO`** | **Irrestrita + IA Habilitada** | Chave sem restrição de aplicação (IP/HTTP/App) em projeto com APIs de IA ativas (Gemini / Vertex AI) e a chave permite chamadas a esses serviços. |
+| **`2-ALTO`** | **Irrestrita sem IA** | Chave sem restrição de aplicação, com acesso a todas as APIs do projeto ou conjunto de APIs convencionais. |
+| **`3-MÉDIO`** | **Restrição Parcial** | Chave possui restrição de aplicação (ex: HTTP Referrer), mas não possui restrição de APIs (`apiTargets` vazio) ou autoriza mais de 10 serviços. |
+| **`4-BAIXO`** | **Restrita e Segura** | Chave possui restrição de aplicação E restrição estrita de APIs (< 10 serviços autorizados). |
+
+---
+
+## 📋 Pré-requisitos de Ambiente
+
+O script utiliza apenas ferramentas nativas do ecossistema Google Cloud e Linux:
+
+1. **Google Cloud SDK (`gcloud`)** instalado e autenticado.
+2. **Python 3** (usado nativamente para processamento JSON seguro sem dependências externas).
+3. **Bash** e utilitários POSIX padrão (`grep`, `awk`, `sed`, `cut`, `tr`).
+4. *(Opcional e Recomendado)*: Pode ser executado diretamente no **Google Cloud Shell**, onde todas as dependências já estão instaladas.
+
+---
+
+## ⚙️ APIs do Google Cloud Obrigatórias
+
+> ### ⚠️ REGRA DE OURO DAS APIS
+> As APIs abaixo **devem ser habilitadas no PROJETO EXECUTOR** (ou seja, o projeto configurado como ativo no seu terminal/Cloud SDK através de `gcloud config set project <PROJECT_ID>`).
+> 
+> As requisições feitas pelo SDK e ferramentas de linha de comando utilizam o projeto local para cobrança de cota de telemetria das chamadas, mesmo quando a varredura está consultando dados de outros projetos ou da organização.
+
+Habilite as APIs no seu projeto executor executando:
+
+```bash
+gcloud services enable \
+  cloudresourcemanager.googleapis.com \
+  cloudasset.googleapis.com \
+  apikeys.googleapis.com \
+  serviceusage.googleapis.com \
+  cloudbilling.googleapis.com
+```
+
+### Detalhamento das APIs:
+- **`cloudasset.googleapis.com` (Cloud Asset API)**: Obrigatória para buscas eficientes de recursos de chaves em larga escala na organização sem precisar iterar projeto por projeto via API tradicional.
+- **`apikeys.googleapis.com` (API Keys API)**: Utilizada para inspecionar os detalhes, restrições e escopos de cada chave.
+- **`serviceusage.googleapis.com` (Service Usage API)**: Utilizada para checar quais serviços e APIs de IA estão ativos no projeto inspecionado.
+- **`cloudresourcemanager.googleapis.com` (Cloud Resource Manager API)**: Utilizada para mapeamento de projetos e descoberta de ancestrais (pastas e organizações).
+- **`cloudbilling.googleapis.com` (Cloud Billing API)**: Utilizada para verificar se o projeto possui faturamento ativo (descartando projetos inativos para reduzir falsos positivos).
+
+---
+
+## 🔐 Permissões e Papéis IAM Necessários
+
+> ### ⚠️ REGRA DE OURO DAS PERMISSÕES
+> Enquanto as **APIs** são ativadas no projeto executor local, as **PERMISSÕES IAM** para varredura ampla devem ser concedidas **no nível da ORGANIZAÇÃO** (ou das Pastas raízes). Dessa forma, a identidade autenticada herda visibilidade sobre todos os projetos filhos.
+
+### 1. Para Varredura em Nível de Organização (Modo Global ou Org ID)
+
+A identidade (usuário ou Service Account) que executa o script precisa dos seguintes papéis atribuídos na **Organização**:
+
+| Papel (Role IAM) | Nome do Papel | Finalidade |
+| :--- | :--- | :--- |
+| `roles/cloudasset.viewer` | **Cloud Asset Viewer** | Permite pesquisar todas as chaves de API da organização via `gcloud asset search-all-resources`. |
+| `roles/resourcemanager.organizationViewer` | **Organization Viewer** | Permite listar as organizações e resolver seus nomes. |
+| `roles/browser` | **Browser** *(ou Viewer)* | Permite inspecionar a hierarquia de pastas e projetos. |
+| `roles/serviceusage.apiKeysViewer` | **API Keys Viewer** | Permite listar e inspecionar restrições das chaves (`apikeys.keys.list`, `apikeys.keys.get`). |
+| `roles/serviceusage.serviceUsageViewer` | **Service Usage Viewer** | Permite checar se as APIs de IA estão ativadas no projeto. |
+| `roles/billing.viewer` | **Billing Account Viewer** | Permite checar se o projeto possui conta de faturamento associada. |
+
+> 💡 **Dica de Princípio do Menor Privilégio:** Todas as permissões acima são estritamente de **leitura (read-only)**. O script nunca altera nem exclui nenhum recurso no GCP.
+
+### 2. Para Varredura em Projeto Único
+
+Se você for rodar apenas contra um projeto específico (`./scan-apis.sh MEU_PROJETO`), basta possuir no projeto os papéis:
+- `roles/serviceusage.apiKeysViewer`
+- `roles/serviceusage.serviceUsageViewer`
+- `roles/billing.viewer` (ou permissão `resourcemanager.projects.get`)
+
+---
+
+## 🚀 Como Executar
+
+### 1. Preparar a Autenticação e Projeto de Cota
+
+```bash
+# 1. Faça login na sua conta GCP
+gcloud auth login
+
+# 2. Defina o projeto onde as APIs foram habilitadas como projeto ativo
+gcloud config set project <SEU_PROJETO_ADMIN>
+```
+
+### 2. Clonar o Repositório e Conceder Permissão
+
+```bash
+git clone https://github.com/leovmoraes/api-key-scan.git
+cd api-key-scan
+chmod +x scan-apis.sh
+```
+
+### 3. Modos de Execução
+
+#### A) Modo Interativo (Menu Guiado)
+Execute o script sem argumentos para abrir o assistente interativo:
+```bash
+./scan-apis.sh
+```
+Opções apresentadas:
+1. **ORGANIZAÇÃO**: Digite o ID numérico da organização (ex: `123456789012`).
+2. **PROJETO ÚNICO**: Digite o ID do projeto (ex: `meu-projeto-prod`).
+3. **LISTA**: Digite o caminho de um arquivo `.csv`, `.json` ou `.txt`.
+4. **TUDO (GLOBAL)**: Pressione `[ENTER]` para varrer todas as organizações às quais sua conta tem acesso.
+
+#### B) Modo Linha de Comando (Direto / CI/CD)
+Você pode passar o alvo diretamente como parâmetro:
+
+```bash
+# Varrer uma organização específica
+./scan-apis.sh 123456789012
+
+# Varrer um único projeto
+./scan-apis.sh meu-projeto-prod
+
+# Varrer uma lista de projetos via arquivo
+./scan-apis.sh projetos.csv
+```
+
+---
+
+## 📁 Formatos de Arquivo Suportados para Entrada
+
+### CSV de Faturamento do GCP
+O script suporta nativamente o arquivo CSV exportado do Cloud Billing. Ele lê automaticamente a **2ª coluna** (Project ID) e descarta cabeçalhos e totais entre colchetes (ex: `[Charges...]`):
+```csv
+Invoice ID,Project ID,Description,Cost
+INV-1234,meu-projeto-app,Compute Engine,50.00
+INV-1235,meu-projeto-dados,BigQuery,120.00
+```
+
+### Arquivo JSON
+Array simples com os Project IDs:
+```json
+[
+  "meu-projeto-dev",
+  "meu-projeto-prod",
+  "projeto-homolog"
+]
+```
+
+---
+
+## 📊 Relatório de Saída (CSV)
+
+Ao final da execução, se forem encontradas chaves, o script gera um relatório em CSV com as seguintes colunas:
+
+```csv
+ORGANIZATION,ORG_ID,PROJECT_ID,NIVEL_RISCO,MOTIVO,KEY_NAME
+Minha Empresa,123456789012,projeto-ia-prod,1-CRITICO,"Irrestrita App + IA Ativa e Permitida","gemini-integration-key"
+Minha Empresa,123456789012,projeto-web,2-ALTO,"Irrestrita App + Todas APIs (Sem IA)","maps-key-antiga"
+N/A,,projeto-legado,3-MEDIO,"Restrita App + Sem restricao de servico","frontend-key"
+```
+
+O arquivo é salvo automaticamente no padrão:
+- `relatorio_org_<ID>_<DATA>.csv`
+- `relatorio_projeto_<ID>_<DATA>.csv`
+- `relatorio_lista_<DATA>.csv`
+- `relatorio_global_<DATA>.csv`
+
+---
+
+## 🔒 Privacidade e Segurança (Whitelabel)
+
+- **Totalmente Local**: O processamento das chaves é realizado em memória via subprocesso Python local. Nenhuma informação de chave, projeto ou organização é enviada para servidores de terceiros.
+- **Apenas Leitura**: Nenhuma operação de escrita, modificação ou remoção é executada no ambiente do GCP.
+
+---
+
+## 📄 Licença
+
+Distribuído sob a licença MIT. Consulte o arquivo [LICENSE](LICENSE) para mais detalhes.
