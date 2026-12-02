@@ -43,7 +43,7 @@ O script utiliza apenas ferramentas nativas do ecossistema Google Cloud e Linux:
 > 
 > 💡 **Custo Financeiro ZERO:** A execução deste script **não gera cobranças nem custos financeiros**. Todas as operações executadas são chamadas de leitura do plano de controle (*control plane*), que são gratuitas no GCP.
 
-Habilite as APIs no seu projeto executor executando:
+Para habilitá-las no projeto ativo, basta executar:
 
 ```bash
 gcloud services enable \
