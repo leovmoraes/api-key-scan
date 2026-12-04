@@ -111,6 +111,7 @@ check_preflight_environment() {
         "iam.googleapis.com"
         "apikeys.googleapis.com"
         "cloudasset.googleapis.com"
+        "cloudbilling.googleapis.com"
     )
 
     local ENABLED_SERVICES
@@ -147,6 +148,31 @@ check_preflight_environment() {
         fi
     else
         echo "✅ Todas as APIs recomendadas estao ativas no projeto executor."
+    fi
+
+    # 5. Verificacao de Visibilidade de Faturamento (Cloud Billing)
+    echo "💳 Verificando visibilidade de Faturamento (Cloud Billing)..."
+    local BILLING_ERR
+    BILLING_ERR=$(gcloud beta billing projects describe "$EXECUTOR_PROJ" --format="value(billingEnabled)" --quiet 2>&1 >/dev/null)
+    local BILLING_STATUS=$?
+
+    if [ $BILLING_STATUS -ne 0 ]; then
+        echo "⚠️ AVISO IMPORTANTE SOBRE FATURAMENTO (BILLING):"
+        echo "   O scanner filtra e analisa APENAS projetos com faturamento ativo (para ignorar milhares de projetos de Apps Script sem impacto financeiro)."
+        echo "   No entanto, a conta '$CURRENT_USER' nao conseguiu consultar o status de faturamento no projeto executor ($EXECUTOR_PROJ)."
+        echo "   💡 Permissao recomendada: 'roles/billing.viewer' ou permissao 'resourcemanager.projects.get'."
+        echo "   ⚠️ Se a sua conta nao tiver acesso a essas informacoes, projetos com faturamento ativo poderao ser ignorados por falta de visibilidade."
+
+        local CONT_BILLING="s"
+        if [ -t 0 ]; then
+            read -r -p "❓ Deseja continuar a execucao mesmo assim? (s/n): " CONT_BILLING
+            if [[ ! "$CONT_BILLING" =~ ^[sSyY]$ ]]; then
+                echo "🛑 Execucao cancelada pelo usuario para ajuste de permissoes."
+                exit 0
+            fi
+        fi
+    else
+        echo "✅ Acesso a informacoes de faturamento verificado."
     fi
 
     echo "--------------------------------------------------------"
@@ -235,6 +261,7 @@ fi
 
 DATA_ATUAL=$(date +%Y-%m-%d_%H-%M)
 TEMP_REPORT="final_scan_tmp.csv"
+WARNED_BILLING_PERM=false
 echo "ORGANIZATION,ORG_ID,PROJECT_ID,TIPO_RECURSO,NIVEL_RISCO,MOTIVO,RECURSO" > "$TEMP_REPORT"
 
 scan_project() {
@@ -260,8 +287,19 @@ scan_project() {
         [ -n "$ORG_NUM" ] && ORG_NAME=$(gcloud organizations describe "$ORG_NUM" --format="value(displayName)" --quiet 2>/dev/null || echo "N/A")
     fi
 
-    BILLING=$(gcloud beta billing projects describe "$PID" --format="value(billingEnabled)" --quiet 2>/dev/null)
-    [ "$BILLING" != "True" ] && return
+    BILLING_OUT=$(gcloud beta billing projects describe "$PID" --format="value(billingEnabled)" --quiet 2>&1)
+    BILLING_RC=$?
+    if [ $BILLING_RC -ne 0 ]; then
+        if [ "$WARNED_BILLING_PERM" != true ]; then
+            if echo "$BILLING_OUT" | grep -qi "permission"; then
+                echo "    ⚠️ [AVISO] Sem permissao para consultar faturamento em '$PID'. Projeto ignorado pelo filtro de billing."
+                echo "    💡 Atribua 'roles/billing.viewer' ou permissao no projeto para auditar projetos com faturamento."
+                WARNED_BILLING_PERM=true
+            fi
+        fi
+        return
+    fi
+    [ "$BILLING_OUT" != "True" ] && return
 
     # --- 1. SCAN DE API KEYS ---
     export AI_ENABLED_LIST=$(gcloud services list --enabled --project="$PID" \

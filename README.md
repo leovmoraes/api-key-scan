@@ -95,7 +95,13 @@ A identidade (usuário ou Service Account) que executa o script precisa dos segu
 | `roles/iam.securityReviewer` | **Security Reviewer** | Permite ler políticas IAM de projetos e inspecionar Service Accounts e suas chaves de usuário. |
 | `roles/serviceusage.apiKeysViewer` | **API Keys Viewer** | Permite listar e inspecionar restrições das chaves de API (`apikeys.keys.list`, `apikeys.keys.get`). |
 | `roles/serviceusage.serviceUsageViewer` | **Service Usage Viewer** | Permite checar se as APIs de IA estão ativadas no projeto. |
-| `roles/billing.viewer` | **Billing Account Viewer** | Permite checar se o projeto possui conta de faturamento associada. |
+| `roles/billing.viewer` | **Billing Account Viewer** | Permite checar se o projeto possui conta de faturamento ativa associada. |
+
+> ### 💳 Por que a permissão `roles/billing.viewer` é essencial?
+> O scanner filtra e audita **estritamente projetos com faturamento ativo** (`billingEnabled: True`).
+> Em organizações do Google Workspace, o **Google Apps Script** cria automaticamente milhares de projetos "sombra" vazios (muitas vezes 3.000+ projetos) que não possuem faturamento e não representam risco de custo por consumo de IA.
+> 
+> **Atenção:** Se o usuário que executa a ferramenta **não** possuir a permissão `roles/billing.viewer` (ou `roles/viewer` nos projetos), a consulta de faturamento falhará e projetos ativos poderão ser ignorados pelo filtro. O script valida e avisa sobre essa visibilidade no **Pre-flight Check**.
 
 > 💡 **Dica de Princípio do Menor Privilégio:** Todas as permissões acima são estritamente de **leitura (read-only)**. O script nunca altera nem exclui nenhum recurso no GCP.
 
