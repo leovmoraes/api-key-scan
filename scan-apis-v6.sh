@@ -18,6 +18,7 @@ Opcoes e Alvos:
   <ORG_ID>            ID numerico da Organizacao para varredura completa via Cloud Asset
   <PROJECT_ID>        ID de um projeto GCP unico para varredura individual
   <ARQUIVO>           Caminho para arquivo (.csv, .json, .txt) contendo lista de projetos
+  --skip-preflight    Pula a verificacao inicial de APIs e permissoes
   -h, --help          Exibe esta mensagem de ajuda
 
 Sem argumentos:
@@ -26,16 +27,204 @@ EOF
 }
 
 # Tratamento de argumentos CLI
-if [[ "$1" == "-h" || "$1" == "--help" ]]; then
-    show_help
-    exit 0
-fi
+SKIP_PREFLIGHT=false
+INPUT=""
 
-INPUT="$1"
+for arg in "$@"; do
+    case "$arg" in
+        -h|--help)
+            show_help
+            exit 0
+            ;;
+        --skip-preflight)
+            SKIP_PREFLIGHT=true
+            ;;
+        *)
+            if [ -z "$INPUT" ]; then
+                INPUT="$arg"
+            fi
+            ;;
+    esac
+done
+
+# ==============================================================================
+# PRE-FLIGHT CHECKS & SELF-HEALING
+# ==============================================================================
+
+check_preflight_environment() {
+    echo "========================================================"
+    echo "🔍 GCP SECURITY POSTURE SCANNER - PRE-FLIGHT CHECK"
+    echo "========================================================"
+
+    # 1. Dependencias locais
+    local MISSING_TOOLS=()
+    for tool in gcloud python3; do
+        if ! command -v "$tool" >/dev/null 2>&1; then
+            MISSING_TOOLS+=("$tool")
+        fi
+    done
+    if [ ${#MISSING_TOOLS[@]} -gt 0 ]; then
+        echo "❌ Ferramentas obrigatorias ausentes no ambiente: ${MISSING_TOOLS[*]}"
+        echo "Por favor, instale-as antes de executar o script."
+        exit 1
+    fi
+
+    # 2. Autenticacao e Identidade Ativa
+    CURRENT_USER=$(gcloud config get-value account 2>/dev/null)
+    EXECUTOR_PROJ=$(gcloud config get-value project 2>/dev/null)
+
+    if [ -z "$CURRENT_USER" ]; then
+        echo "❌ Nenhuma conta autenticada no gcloud. Execute 'gcloud auth login' antes de continuar."
+        exit 1
+    fi
+    echo "👤 Usuario Ativo: $CURRENT_USER"
+
+    # Define formato de member para IAM (user vs serviceAccount)
+    if [[ "$CURRENT_USER" == *".gserviceaccount.com" ]]; then
+        MEMBER_SPEC="serviceAccount:$CURRENT_USER"
+    else
+        MEMBER_SPEC="user:$CURRENT_USER"
+    fi
+
+    # 3. Projeto Executor (Cota SDK)
+    if [ -z "$EXECUTOR_PROJ" ]; then
+        echo "⚠️ Nenhum projeto ativo configurado no gcloud."
+        echo "💡 O Cloud SDK requer um projeto ativo para consumir a cota de telemetria das chamadas de API."
+        if [ -t 0 ]; then
+            read -r -p "👉 Digite o Project ID do seu projeto executor: " EXECUTOR_PROJ
+            if [ -n "$EXECUTOR_PROJ" ]; then
+                gcloud config set project "$EXECUTOR_PROJ" --quiet
+            fi
+        fi
+        if [ -z "$EXECUTOR_PROJ" ]; then
+            echo "❌ Nenhum projeto executor definido. Abortando."
+            exit 1
+        fi
+    fi
+    echo "⚙️ Projeto Executor (Cota SDK): $EXECUTOR_PROJ"
+
+    # 4. APIs Obrigatorias no Projeto Executor
+    echo "📡 Verificando APIs habilitadas no projeto executor ($EXECUTOR_PROJ)..."
+    local REQUIRED_APIS=(
+        "cloudresourcemanager.googleapis.com"
+        "serviceusage.googleapis.com"
+        "iam.googleapis.com"
+        "apikeys.googleapis.com"
+        "cloudasset.googleapis.com"
+    )
+
+    local ENABLED_SERVICES
+    ENABLED_SERVICES=$(gcloud services list --enabled --project="$EXECUTOR_PROJ" --format="value(config.name)" --quiet 2>/dev/null)
+
+    local MISSING_APIS=()
+    for api in "${REQUIRED_APIS[@]}"; do
+        if ! echo "$ENABLED_SERVICES" | grep -qx "$api"; then
+            MISSING_APIS+=("$api")
+        fi
+    done
+
+    if [ ${#MISSING_APIS[@]} -gt 0 ]; then
+        echo "⚠️ As seguintes APIs recomendadas estao DESATIVADAS no projeto executor ($EXECUTOR_PROJ):"
+        for api in "${MISSING_APIS[@]}"; do
+            echo "   - $api"
+        done
+
+        local ENABLE_DECISION="n"
+        if [ -t 0 ]; then
+            read -r -p "❓ Deseja que o script tente habilitar essas APIs agora no projeto $EXECUTOR_PROJ? (s/n): " ENABLE_DECISION
+        fi
+
+        if [[ "$ENABLE_DECISION" =~ ^[sSyY]$ ]]; then
+            echo "⏳ Habilitando APIs faltantes em $EXECUTOR_PROJ..."
+            if gcloud services enable "${MISSING_APIS[@]}" --project="$EXECUTOR_PROJ" --quiet; then
+                echo "✅ APIs habilitadas com sucesso!"
+            else
+                echo "⚠️ Nao foi possivel habilitar automaticamente as APIs."
+                echo "💡 Verifique se o seu usuario tem a role 'roles/serviceusage.serviceUsageAdmin'."
+            fi
+        else
+            echo "ℹ️ Continuando sem habilitar. Algumas consultas podem falhar caso a API seja requerida."
+        fi
+    else
+        echo "✅ Todas as APIs recomendadas estao ativas no projeto executor."
+    fi
+
+    echo "--------------------------------------------------------"
+}
+
+check_target_permissions() {
+    local TARGET_TYPE="$1" # "PROJECT" ou "ORG"
+    local TARGET_ID="$2"
+
+    [ -z "$TARGET_ID" ] && return
+    [ "$SKIP_PREFLIGHT" = true ] && return
+
+    if [ "$TARGET_TYPE" == "PROJECT" ]; then
+        echo "🔐 Verificando permissoes no projeto alvo: $TARGET_ID..."
+        if ! gcloud projects get-iam-policy "$TARGET_ID" --limit=1 --format="none" --quiet 2>/dev/null; then
+            echo "⚠️ O usuario '$CURRENT_USER' nao parece ter permissao de leitura (IAM) no projeto '$TARGET_ID'."
+            echo "💡 Role recomendada: roles/iam.securityReviewer ou roles/viewer"
+
+            local GRANT_DECISION="n"
+            if [ -t 0 ]; then
+                read -r -p "❓ Deseja tentar conceder 'roles/iam.securityReviewer' para '$CURRENT_USER' no projeto '$TARGET_ID'? (s/n): " GRANT_DECISION
+            fi
+
+            if [[ "$GRANT_DECISION" =~ ^[sSyY]$ ]]; then
+                echo "⏳ Tentando atribuir role 'roles/iam.securityReviewer'..."
+                if gcloud projects add-iam-policy-binding "$TARGET_ID" \
+                    --member="$MEMBER_SPEC" \
+                    --role="roles/iam.securityReviewer" \
+                    --condition=None --quiet >/dev/null 2>&1; then
+                    echo "✅ Permissao atribuida com sucesso no projeto $TARGET_ID!"
+                else
+                    echo "⚠️ Falha ao conceder permissao (privilegios insuficientes; requer Owner ou Security Admin)."
+                    echo "💡 Solicite ao administrador do projeto executar:"
+                    echo "   gcloud projects add-iam-policy-binding $TARGET_ID --member='$MEMBER_SPEC' --role='roles/iam.securityReviewer'"
+                fi
+            fi
+        else
+            echo "✅ Permissoes de leitura no projeto $TARGET_ID confirmadas."
+        fi
+
+    elif [ "$TARGET_TYPE" == "ORG" ]; then
+        echo "🔐 Verificando permissoes na Organizacao alvo: $TARGET_ID..."
+        if ! gcloud organizations get-iam-policy "$TARGET_ID" --limit=1 --format="none" --quiet 2>/dev/null; then
+            echo "⚠️ O usuario '$CURRENT_USER' nao possui visibilidade direta de IAM na Organizacao '$TARGET_ID'."
+            echo "💡 Roles recomendadas na Organizacao: roles/resourcemanager.organizationViewer e roles/cloudasset.viewer"
+
+            local GRANT_ORG_DECISION="n"
+            if [ -t 0 ]; then
+                read -r -p "❓ Deseja tentar atribuir 'roles/cloudasset.viewer' para '$CURRENT_USER' na Organizacao '$TARGET_ID'? (s/n): " GRANT_ORG_DECISION
+            fi
+
+            if [[ "$GRANT_ORG_DECISION" =~ ^[sSyY]$ ]]; then
+                echo "⏳ Tentando atribuir role na Organizacao..."
+                if gcloud organizations add-iam-policy-binding "$TARGET_ID" \
+                    --member="$MEMBER_SPEC" \
+                    --role="roles/cloudasset.viewer" \
+                    --condition=None --quiet >/dev/null 2>&1; then
+                    echo "✅ Permissao atribuida com sucesso na Organizacao $TARGET_ID!"
+                else
+                    echo "⚠️ Falha ao conceder permissao na Organizacao (requer privilegio de Organization Administrator)."
+                    echo "💡 Solicite ao administrador da organizacao executar:"
+                    echo "   gcloud organizations add-iam-policy-binding $TARGET_ID --member='$MEMBER_SPEC' --role='roles/cloudasset.viewer'"
+                fi
+            fi
+        else
+            echo "✅ Permissoes na Organizacao $TARGET_ID confirmadas."
+        fi
+    fi
+}
+
+# Execucao do Pre-flight inicial se nao ignorado
+if [ "$SKIP_PREFLIGHT" = false ]; then
+    check_preflight_environment
+fi
 
 if [ -z "$INPUT" ]; then
     echo "--------------------------------------------------------"
-    echo "🔍 GCP SECURITY POSTURE SCANNER (API KEYS & SERVICE ACCOUNTS)"
+    echo "🔍 SELECAO DE ESCOPO DA VARREDURA"
     echo "1. ORGANIZACAO: Digite o ID (apenas numeros)"
     echo "2. PROJETO UNICO: Digite o Project ID"
     echo "3. LISTA: Digite o caminho do arquivo (.csv, .json, .txt)"
@@ -225,6 +414,7 @@ elif [ -f "$INPUT" ]; then
     done
 
 elif [[ "$INPUT" =~ ^[0-9]+$ ]]; then
+    check_target_permissions "ORG" "$INPUT"
     ORG_NAME=$(gcloud organizations describe "$INPUT" --format="value(displayName)" --quiet 2>/dev/null || echo "Org-$INPUT")
     FINAL_NAME="relatorio_org_${INPUT}_${DATA_ATUAL}.csv"
     HTML_NAME="relatorio_org_${INPUT}_${DATA_ATUAL}.html"
@@ -240,6 +430,7 @@ elif [[ "$INPUT" =~ ^[0-9]+$ ]]; then
     done
 
 else
+    check_target_permissions "PROJECT" "$INPUT"
     FINAL_NAME="relatorio_projeto_${INPUT}_${DATA_ATUAL}.csv"
     HTML_NAME="relatorio_projeto_${INPUT}_${DATA_ATUAL}.html"
     echo "🔍 Analisando projeto unico: $INPUT..."

@@ -109,6 +109,22 @@ Se você for rodar apenas contra um projeto específico (`./scan-apis.sh MEU_PRO
 
 ---
 
+## 🛠️ Pre-flight Check e Auto-Recuperação (Self-Healing)
+
+Antes de iniciar qualquer varredura, o script executa automaticamente um **Pre-flight Check** para garantir que o ambiente está pronto e funcional:
+
+1. **Ferramentas Locais**: Valida a presença do `gcloud` e `python3`.
+2. **Conta e Projeto Executor**: Identifica a conta ativa e o projeto configurado para cobrança de cota da API.
+3. **Checagem de APIs**: Consulta quais APIs obrigatórias estão ativas no projeto executor. Se alguma estiver desativada (ex: `apikeys.googleapis.com` ou `cloudasset.googleapis.com`), o script **pergunta se você deseja ativá-las automaticamente agora**.
+4. **Validação de Permissões IAM**: Testa se a identidade ativa possui permissão de leitura sobre o alvo (Projeto ou Organização). Se faltar permissão, ele **pergunta se deseja autoatribuir** a role recomendada (caso o usuário seja Administrador/Owner) ou exibe o comando exato para solicitar ao time de governança.
+
+> 💡 **Dica para Pipelines e CI/CD**: Para pular a validação interativa em scripts automatizados, adicione a flag `--skip-preflight`:
+> ```bash
+> ./scan-apis.sh --skip-preflight meu-projeto-prod
+> ```
+
+---
+
 ## 🚀 Como Executar
 
 ### 1. Preparar a Autenticação e Projeto de Cota
