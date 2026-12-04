@@ -140,8 +140,8 @@ gcloud config set project <SEU_PROJETO_ADMIN>
 ### 2. Clonar o Repositório e Conceder Permissão
 
 ```bash
-git clone https://github.com/leovmoraes/api-key-scan.git
-cd api-key-scan
+git clone https://github.com/leovmoraes/gcp-security-scan.git
+cd gcp-security-scan
 chmod +x scan-apis.sh
 ```
 
