@@ -1,18 +1,22 @@
-# GCP API Key Security Scanner 🔍
+# GCP Security Posture Scanner (API Keys & Service Accounts) 🔍
 
-Ferramenta open-source para auditoria de segurança (CSPM) e governança financeira (FinOps) no Google Cloud Platform (GCP). O script varre organizações, listas de projetos ou projetos individuais, identifica chaves de API mal configuradas e classifica o nível de risco — com foco crítico na prevenção de vazamento e abuso de APIs de **Inteligência Artificial Generativa (Gemini API e Vertex AI)**.
+Ferramenta open-source para auditoria de segurança (CSPM) e governança no Google Cloud Platform (GCP). O script varre organizações, listas de projetos ou projetos individuais, identifica vulnerabilidades em credenciais e classifica os níveis de risco em duas frentes fundamentais:
+
+1. **API Keys mal configuradas**: Detecta chaves irrestritas ou excessivamente permissivas, com foco crítico na prevenção de vazamento e abuso de APIs de **Inteligência Artificial Generativa (Gemini API e Vertex AI)**.
+2. **Service Accounts com privilégios excessivos**: Detecta contas de serviço com **Roles Primitivas (`Owner` / `Editor`)** e analisa a existência de **Chaves JSON de usuário (`USER_MANAGED`)** exportadas.
 
 ---
 
 ## 🎯 Por que esta ferramenta é necessária?
 
-Chaves de API do Google Cloud que não possuem restrições de aplicação (IPs, referrers HTTP, apps móveis) ou restrições de serviços podem ser extraídas e utilizadas indevidamente por qualquer atacante.
-
-Com a popularização de APIs de IA Generativa (`generativelanguage.googleapis.com`, `aiplatform.googleapis.com`), uma chave desprotegida pode resultar em **custos exorbitantes em poucos minutos** e exfiltração de cotas. Este scanner correlaciona as restrições da chave com as APIs de IA ativas no projeto para apontar riscos críticos de forma imediata.
+- **Risco em API Keys:** Chaves sem restrição de aplicação (IPs, referrers HTTP, apps móveis) podem ser extraídas e reutilizadas por atacantes. Em projetos com APIs de IA Generativa ativas (`generativelanguage.googleapis.com`, `aiplatform.googleapis.com`), uma chave desprotegida pode resultar em **custos exorbitantes em poucos minutos** e exfiltração de cotas.
+- **Risco em Service Accounts:** Roles primitivas (`roles/owner` e `roles/editor`) concedem poderes amplos sobre o projeto. Se combinadas com **chaves JSON exportadas**, tornam-se credenciais estáticas de longo prazo que frequentemente vazam em repositórios Git, computadores locais ou logs de CI/CD.
 
 ---
 
 ## 🚦 Matriz de Classificação de Risco
+
+### 1. API Keys
 
 | Nível de Risco | Descrição | Cenário Identificado |
 | :--- | :--- | :--- |
@@ -20,6 +24,15 @@ Com a popularização de APIs de IA Generativa (`generativelanguage.googleapis.c
 | **`2-ALTO`** | **Irrestrita sem IA** | Chave sem restrição de aplicação, com acesso a todas as APIs do projeto ou conjunto de APIs convencionais. |
 | **`3-MÉDIO`** | **Restrição Parcial** | Chave possui restrição de aplicação (ex: HTTP Referrer), mas não possui restrição de APIs (`apiTargets` vazio) ou autoriza mais de 10 serviços. |
 | **`4-BAIXO`** | **Restrita e Segura** | Chave possui restrição de aplicação E restrição estrita de APIs (< 10 serviços autorizados). |
+
+### 2. Service Accounts & IAM
+
+| Nível de Risco | Descrição | Cenário Identificado |
+| :--- | :--- | :--- |
+| **`1-CRÍTICO`** | **Role Primitiva + Chave JSON** | Service Account com `roles/owner` ou `roles/editor` E uma ou mais chaves JSON de usuário (`USER_MANAGED`) exportadas e ativas. |
+| **`2-ALTO`** | **Role Primitiva sem Chave JSON** | Service Account (incluindo Default SAs do Compute/App Engine) com `roles/owner` ou `roles/editor` sem chave JSON. Risco de abuso via SSRF / privilégio excessivo. |
+| **`3-MÉDIO`** | **Roles Granulares + Chave JSON** | Service Account com permissões de menor privilégio, porém com chave JSON exportada ativa (prática desaconselhada pelo CIS GCP Benchmark). |
+| **`4-BAIXO`** | **Mínimo Privilégio sem Chave** | Service Account com papéis restritos e sem chaves JSON de usuário (utilizando Workload Identity ou tokens de curta duração). |
 
 ---
 
@@ -51,14 +64,16 @@ gcloud services enable \
   cloudasset.googleapis.com \
   apikeys.googleapis.com \
   serviceusage.googleapis.com \
+  iam.googleapis.com \
   cloudbilling.googleapis.com
 ```
 
 ### Detalhamento das APIs:
-- **`cloudasset.googleapis.com` (Cloud Asset API)**: Obrigatória para buscas eficientes de recursos de chaves em larga escala na organização sem precisar iterar projeto por projeto via API tradicional.
+- **`cloudasset.googleapis.com` (Cloud Asset API)**: Obrigatória para buscas eficientes de recursos em larga escala na organização sem precisar iterar projeto por projeto via API tradicional.
 - **`apikeys.googleapis.com` (API Keys API)**: Utilizada para inspecionar os detalhes, restrições e escopos de cada chave.
+- **`iam.googleapis.com` (Identity and Access Management API)**: Utilizada para inspecionar Service Accounts e listar chaves geradas por usuários.
 - **`serviceusage.googleapis.com` (Service Usage API)**: Utilizada para checar quais serviços e APIs de IA estão ativos no projeto inspecionado.
-- **`cloudresourcemanager.googleapis.com` (Cloud Resource Manager API)**: Utilizada para mapeamento de projetos e descoberta de ancestrais (pastas e organizações).
+- **`cloudresourcemanager.googleapis.com` (Cloud Resource Manager API)**: Utilizada para mapeamento de projetos, hierarquia e políticas IAM.
 - **`cloudbilling.googleapis.com` (Cloud Billing API)**: Utilizada para verificar se o projeto possui faturamento ativo (descartando projetos inativos para reduzir falsos positivos).
 
 ---
@@ -74,10 +89,11 @@ A identidade (usuário ou Service Account) que executa o script precisa dos segu
 
 | Papel (Role IAM) | Nome do Papel | Finalidade |
 | :--- | :--- | :--- |
-| `roles/cloudasset.viewer` | **Cloud Asset Viewer** | Permite pesquisar todas as chaves de API da organização via `gcloud asset search-all-resources`. |
+| `roles/cloudasset.viewer` | **Cloud Asset Viewer** | Permite pesquisar chaves e recursos da organização via `gcloud asset search-all-resources`. |
 | `roles/resourcemanager.organizationViewer` | **Organization Viewer** | Permite listar as organizações e resolver seus nomes. |
 | `roles/browser` | **Browser** *(ou Viewer)* | Permite inspecionar a hierarquia de pastas e projetos. |
-| `roles/serviceusage.apiKeysViewer` | **API Keys Viewer** | Permite listar e inspecionar restrições das chaves (`apikeys.keys.list`, `apikeys.keys.get`). |
+| `roles/iam.securityReviewer` | **Security Reviewer** | Permite ler políticas IAM de projetos e inspecionar Service Accounts e suas chaves de usuário. |
+| `roles/serviceusage.apiKeysViewer` | **API Keys Viewer** | Permite listar e inspecionar restrições das chaves de API (`apikeys.keys.list`, `apikeys.keys.get`). |
 | `roles/serviceusage.serviceUsageViewer` | **Service Usage Viewer** | Permite checar se as APIs de IA estão ativadas no projeto. |
 | `roles/billing.viewer` | **Billing Account Viewer** | Permite checar se o projeto possui conta de faturamento associada. |
 
@@ -86,6 +102,7 @@ A identidade (usuário ou Service Account) que executa o script precisa dos segu
 ### 2. Para Varredura em Projeto Único
 
 Se você for rodar apenas contra um projeto específico (`./scan-apis.sh MEU_PROJETO`), basta possuir no projeto os papéis:
+- `roles/iam.securityReviewer` (ou `roles/viewer`)
 - `roles/serviceusage.apiKeysViewer`
 - `roles/serviceusage.serviceUsageViewer`
 - `roles/billing.viewer` (ou permissão `resourcemanager.projects.get`)
@@ -165,13 +182,13 @@ Array simples com os Project IDs:
 
 ## 📊 Relatório de Saída (CSV)
 
-Ao final da execução, se forem encontradas chaves, o script gera um relatório em CSV com as seguintes colunas:
+Ao final da execução, se forem encontrados riscos, o script gera um relatório em CSV consolidando API Keys e Service Accounts com as seguintes colunas:
 
 ```csv
-ORGANIZATION,ORG_ID,PROJECT_ID,NIVEL_RISCO,MOTIVO,KEY_NAME
-Minha Empresa,123456789012,projeto-ia-prod,1-CRITICO,"Irrestrita App + IA Ativa e Permitida","gemini-integration-key"
-Minha Empresa,123456789012,projeto-web,2-ALTO,"Irrestrita App + Todas APIs (Sem IA)","maps-key-antiga"
-N/A,,projeto-legado,3-MEDIO,"Restrita App + Sem restricao de servico","frontend-key"
+ORGANIZATION,ORG_ID,PROJECT_ID,TIPO_RECURSO,NIVEL_RISCO,MOTIVO,RECURSO
+Minha Empresa,123456789012,projeto-ia-prod,API_KEY,1-CRITICO,"Irrestrita App + IA Ativa e Permitida","gemini-integration-key"
+Minha Empresa,123456789012,projeto-legado,SERVICE_ACCOUNT,2-ALTO,"Role Primitiva (roles/editor) sem Chave JSON","446175067090-compute@developer.gserviceaccount.com"
+Minha Empresa,123456789012,projeto-dados,SERVICE_ACCOUNT,3-MEDIO,"Roles Especificas + 1 Chave(s) JSON","etl-runner@projeto-dados.iam.gserviceaccount.com"
 ```
 
 O arquivo é salvo automaticamente no padrão:
@@ -184,7 +201,7 @@ O arquivo é salvo automaticamente no padrão:
 
 ## 🔒 Privacidade e Segurança (Whitelabel)
 
-- **Totalmente Local**: O processamento das chaves é realizado em memória via subprocesso Python local. Nenhuma informação de chave, projeto ou organização é enviada para servidores de terceiros.
+- **Totalmente Local**: O processamento é realizado localmente no seu terminal via Python nativo. Nenhuma informação de chave, conta, projeto ou organização é enviada para servidores de terceiros.
 - **Apenas Leitura**: Nenhuma operação de escrita, modificação ou remoção é executada no ambiente do GCP.
 - **Custo Zero**: As consultas às APIs de administração e gerenciamento do Google Cloud são gratuitas e não geram encargos financeiros na fatura.
 
