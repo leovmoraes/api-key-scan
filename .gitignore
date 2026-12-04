@@ -1,5 +1,6 @@
 # Relatorios e arquivos temporarios gerados pelo scan
 *.csv
+*.html
 *tmp*
 orgs_tmp.txt
 final_scan_tmp.csv

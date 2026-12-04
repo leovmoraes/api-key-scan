@@ -5,6 +5,7 @@
 # Ferramenta para varredura e auditoria de postura de seguranca no GCP:
 # 1. API Keys: restricoes de aplicacao, de APIs e exposicao a servicos de IA Generativa.
 # 2. Service Accounts: roles primitivas (Owner/Editor) e chaves JSON de usuario.
+# Gera relatorios em CSV e HTML interativo com link direto para o navegador.
 # ==============================================================================
 
 set -o pipefail
@@ -190,6 +191,7 @@ for f in sa_findings:
 if [ -z "$INPUT" ]; then
     echo "🌐 Iniciando Varredura Global..."
     FINAL_NAME="relatorio_global_${DATA_ATUAL}.csv"
+    HTML_NAME="relatorio_global_${DATA_ATUAL}.html"
     gcloud organizations list --format="value(displayName,name)" --quiet 2>/dev/null | sed 's|organizations/||' > orgs_tmp.txt
     while read -r ONAME OID; do
         [ -z "$OID" ] && continue
@@ -209,6 +211,7 @@ if [ -z "$INPUT" ]; then
 elif [ -f "$INPUT" ]; then
     echo "📄 Arquivo detectado ($INPUT). Analisando lista..."
     FINAL_NAME="relatorio_lista_${DATA_ATUAL}.csv"
+    HTML_NAME="relatorio_lista_${DATA_ATUAL}.html"
     
     if [[ "$INPUT" == *.json ]]; then
         PROJECT_LIST=$(python3 -c "import json, sys; data=json.load(open(sys.argv[1])); print('\n'.join(data) if isinstance(data, list) else '')" "$INPUT")
@@ -224,6 +227,7 @@ elif [ -f "$INPUT" ]; then
 elif [[ "$INPUT" =~ ^[0-9]+$ ]]; then
     ORG_NAME=$(gcloud organizations describe "$INPUT" --format="value(displayName)" --quiet 2>/dev/null || echo "Org-$INPUT")
     FINAL_NAME="relatorio_org_${INPUT}_${DATA_ATUAL}.csv"
+    HTML_NAME="relatorio_org_${INPUT}_${DATA_ATUAL}.html"
     echo "🏢 Iniciando Varredura na Org: $ORG_NAME ($INPUT)..."
     
     PROJECT_LIST=$(gcloud asset search-all-resources --scope="organizations/$INPUT" --asset-types="apikeys.googleapis.com/Key,iam.googleapis.com/ServiceAccountKey" --format="value(project)" --quiet 2>/dev/null | sed 's|projects/||' | sort -u)
@@ -237,6 +241,7 @@ elif [[ "$INPUT" =~ ^[0-9]+$ ]]; then
 
 else
     FINAL_NAME="relatorio_projeto_${INPUT}_${DATA_ATUAL}.csv"
+    HTML_NAME="relatorio_projeto_${INPUT}_${DATA_ATUAL}.html"
     echo "🔍 Analisando projeto unico: $INPUT..."
     scan_project "$INPUT" "N/A" ""
 fi
@@ -248,14 +253,416 @@ if [ -f "$TEMP_REPORT" ] && [ $(wc -l < "$TEMP_REPORT") -gt 1 ]; then
     echo "🎯 Scan Finalizado! Achados: $COUNT"
     
     if [ -t 0 ]; then
-        read -r -p "❓ Deseja salvar o relatorio CSV final? (s/n): " DECISION
+        read -r -p "❓ Deseja salvar os relatorios (CSV e HTML)? (s/n): " DECISION
     else
         DECISION="s"
     fi
 
     if [[ "$DECISION" =~ ^[sSyY]$ ]]; then
         mv "$TEMP_REPORT" "$FINAL_NAME"
-        echo "📂 Relatorio salvo com sucesso: $FINAL_NAME"
+        echo "📂 Relatorio CSV salvo: $FINAL_NAME"
+        
+        # Geracao do Relatorio HTML Standalone
+        python3 - "$FINAL_NAME" "$HTML_NAME" << 'EOF'
+import sys, csv, json, os
+from datetime import datetime
+
+csv_path = sys.argv[1]
+html_path = sys.argv[2]
+
+rows = []
+with open(csv_path, 'r', encoding='utf-8') as f:
+    for r in csv.DictReader(f):
+        rows.append(r)
+
+count_total = len(rows)
+count_critico = sum(1 for r in rows if 'CRIT' in r.get('NIVEL_RISCO', '').upper())
+count_alto = sum(1 for r in rows if 'ALTO' in r.get('NIVEL_RISCO', '').upper())
+count_medio = sum(1 for r in rows if 'MED' in r.get('NIVEL_RISCO', '').upper())
+count_baixo = sum(1 for r in rows if 'BAIX' in r.get('NIVEL_RISCO', '').upper())
+
+now_str = datetime.now().strftime('%d/%m/%Y %H:%M')
+rows_json = json.dumps(rows)
+
+html_code = f"""<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GCP Security Posture Report</title>
+    <style>
+        :root {{
+            --bg: #0b0f19;
+            --surface: #151d2f;
+            --surface-hover: #1e293b;
+            --border: #243048;
+            --text-main: #f1f5f9;
+            --text-muted: #94a3b8;
+            --primary: #38bdf8;
+            --danger: #ef4444;
+            --danger-bg: rgba(239, 68, 68, 0.15);
+            --warning: #f97316;
+            --warning-bg: rgba(249, 115, 22, 0.15);
+            --caution: #eab308;
+            --caution-bg: rgba(234, 179, 8, 0.15);
+            --safe: #22c55e;
+            --safe-bg: rgba(34, 197, 94, 0.15);
+            --badge-api: #0284c7;
+            --badge-sa: #8b5cf6;
+        }}
+        * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+        body {{
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            background-color: var(--bg);
+            color: var(--text-main);
+            padding: 30px 20px;
+            line-height: 1.5;
+        }}
+        .container {{
+            max-width: 1350px;
+            margin: 0 auto;
+        }}
+        header {{
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 15px;
+            margin-bottom: 25px;
+            padding-bottom: 20px;
+            border-bottom: 1px solid var(--border);
+        }}
+        .title-area h1 {{
+            font-size: 1.7rem;
+            font-weight: 700;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            color: #fff;
+        }}
+        .title-area p {{
+            color: var(--text-muted);
+            font-size: 0.95rem;
+            margin-top: 6px;
+        }}
+        .badge-date {{
+            background: var(--surface);
+            border: 1px solid var(--border);
+            padding: 8px 16px;
+            border-radius: 20px;
+            font-size: 0.85rem;
+            color: var(--text-muted);
+        }}
+        .badge-date strong {{
+            color: var(--primary);
+        }}
+        .stats-grid {{
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 15px;
+            margin-bottom: 25px;
+        }}
+        .card {{
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            padding: 18px 20px;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            transition: transform 0.15s ease;
+        }}
+        .card:hover {{
+            transform: translateY(-2px);
+        }}
+        .card-label {{
+            font-size: 0.8rem;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            color: var(--text-muted);
+        }}
+        .card-value {{
+            font-size: 2rem;
+            font-weight: 700;
+            color: #fff;
+        }}
+        .card.critico {{ border-left: 4px solid var(--danger); }}
+        .card.alto {{ border-left: 4px solid var(--warning); }}
+        .card.medio {{ border-left: 4px solid var(--caution); }}
+        .card.baixo {{ border-left: 4px solid var(--safe); }}
+        
+        .controls {{
+            display: flex;
+            gap: 12px;
+            flex-wrap: wrap;
+            margin-bottom: 20px;
+            background: var(--surface);
+            padding: 15px;
+            border-radius: 10px;
+            border: 1px solid var(--border);
+        }}
+        .search-box {{
+            flex: 1;
+            min-width: 260px;
+        }}
+        .search-box input, .filter-select select {{
+            width: 100%;
+            padding: 10px 14px;
+            background: #0b0f19;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            color: #fff;
+            font-size: 0.9rem;
+            outline: none;
+        }}
+        .search-box input:focus, .filter-select select:focus {{
+            border-color: var(--primary);
+        }}
+        .filter-select select {{
+            cursor: pointer;
+        }}
+        .table-container {{
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            overflow-x: auto;
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.2);
+        }}
+        table {{
+            width: 100%;
+            border-collapse: collapse;
+            text-align: left;
+            font-size: 0.9rem;
+        }}
+        thead {{
+            background: #111827;
+            border-bottom: 1px solid var(--border);
+        }}
+        th {{
+            padding: 14px 16px;
+            font-weight: 600;
+            color: var(--text-muted);
+            text-transform: uppercase;
+            font-size: 0.75rem;
+            letter-spacing: 0.5px;
+        }}
+        td {{
+            padding: 14px 16px;
+            border-bottom: 1px solid var(--border);
+            color: var(--text-main);
+            vertical-align: middle;
+        }}
+        tr:last-child td {{ border-bottom: none; }}
+        tr:hover td {{
+            background: rgba(255, 255, 255, 0.02);
+        }}
+        .badge {{
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 4px 10px;
+            border-radius: 6px;
+            font-size: 0.75rem;
+            font-weight: 600;
+            white-space: nowrap;
+        }}
+        .badge-critico {{ background: var(--danger-bg); color: #fca5a5; border: 1px solid var(--danger); }}
+        .badge-alto {{ background: var(--warning-bg); color: #fdba74; border: 1px solid var(--warning); }}
+        .badge-medio {{ background: var(--caution-bg); color: #fde047; border: 1px solid var(--caution); }}
+        .badge-baixo {{ background: var(--safe-bg); color: #86efac; border: 1px solid var(--safe); }}
+        
+        .badge-type-api {{ background: rgba(2, 132, 199, 0.15); color: #7dd3fc; border: 1px solid var(--badge-api); }}
+        .badge-type-sa {{ background: rgba(139, 92, 246, 0.15); color: #c4b5fd; border: 1px solid var(--badge-sa); }}
+        
+        .resource-cell {{
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+            font-size: 0.85rem;
+            word-break: break-all;
+        }}
+        .empty-state {{
+            padding: 40px;
+            text-align: center;
+            color: var(--text-muted);
+        }}
+        footer {{
+            margin-top: 25px;
+            text-align: center;
+            font-size: 0.8rem;
+            color: var(--text-muted);
+        }}
+    </style>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <div class="title-area">
+                <h1>🛡️ GCP Security Posture Report</h1>
+                <p>Auditoria de credenciais e postura de seguranca no Google Cloud Platform</p>
+            </div>
+            <div class="badge-date">
+                Gerado em: <strong>{now_str}</strong>
+            </div>
+        </header>
+
+        <section class="stats-grid">
+            <div class="card">
+                <span class="card-label">Total de Achados</span>
+                <span class="card-value" id="stat-total">{count_total}</span>
+            </div>
+            <div class="card critico">
+                <span class="card-label">1-Crítico</span>
+                <span class="card-value" id="stat-critico">{count_critico}</span>
+            </div>
+            <div class="card alto">
+                <span class="card-label">2-Alto</span>
+                <span class="card-value" id="stat-alto">{count_alto}</span>
+            </div>
+            <div class="card medio">
+                <span class="card-label">3-Médio</span>
+                <span class="card-value" id="stat-medio">{count_medio}</span>
+            </div>
+            <div class="card baixo">
+                <span class="card-label">4-Baixo</span>
+                <span class="card-value" id="stat-baixo">{count_baixo}</span>
+            </div>
+        </section>
+
+        <section class="controls">
+            <div class="search-box">
+                <input type="text" id="search-input" placeholder="🔎 Filtrar por projeto, recurso, motivo..." onkeyup="filterTable()">
+            </div>
+            <div class="filter-select">
+                <select id="filter-type" onchange="filterTable()">
+                    <option value="ALL">Todos os Tipos</option>
+                    <option value="API_KEY">🔑 API Keys</option>
+                    <option value="SERVICE_ACCOUNT">🤖 Service Accounts</option>
+                </select>
+            </div>
+            <div class="filter-select">
+                <select id="filter-risk" onchange="filterTable()">
+                    <option value="ALL">Todos os Riscos</option>
+                    <option value="CRITICO">1-Crítico</option>
+                    <option value="ALTO">2-Alto</option>
+                    <option value="MEDIO">3-Médio</option>
+                    <option value="BAIXO">4-Baixo</option>
+                </select>
+            </div>
+        </section>
+
+        <section class="table-container">
+            <table id="report-table">
+                <thead>
+                    <tr>
+                        <th>Organização</th>
+                        <th>Project ID</th>
+                        <th>Tipo</th>
+                        <th>Nível de Risco</th>
+                        <th>Motivo / Diagnóstico</th>
+                        <th>Recurso Identificado</th>
+                    </tr>
+                </thead>
+                <tbody id="table-body">
+                </tbody>
+            </table>
+            <div id="empty-msg" class="empty-state" style="display:none;">
+                Nenhum resultado corresponde aos filtros selecionados.
+            </div>
+        </section>
+
+        <footer>
+            GCP Security Posture Scanner &bull; Relatorio gerado localmente em memoria &bull; Uso Restrito
+        </footer>
+    </div>
+
+    <script>
+        const data = {rows_json};
+
+        function getRiskBadge(risk) {{
+            const r = (risk || '').toUpperCase();
+            if (r.includes('CRIT')) return '<span class="badge badge-critico">🔴 ' + (risk || '1-CRÍTICO') + '</span>';
+            if (r.includes('ALTO')) return '<span class="badge badge-alto">🟠 ' + (risk || '2-ALTO') + '</span>';
+            if (r.includes('MED')) return '<span class="badge badge-medio">🟡 ' + (risk || '3-MÉDIO') + '</span>';
+            return '<span class="badge badge-baixo">🟢 ' + (risk || '4-BAIXO') + '</span>';
+        }}
+
+        function getTypeBadge(type) {{
+            const t = (type || '').toUpperCase();
+            if (t === 'API_KEY') return '<span class="badge badge-type-api">🔑 API Key</span>';
+            if (t === 'SERVICE_ACCOUNT') return '<span class="badge badge-type-sa">🤖 Service Account</span>';
+            return '<span class="badge">' + type + '</span>';
+        }}
+
+        function escapeHtml(text) {{
+            const div = document.createElement('div');
+            div.textContent = text || '';
+            return div.innerHTML;
+        }}
+
+        function renderRows(items) {{
+            const tbody = document.getElementById('table-body');
+            tbody.innerHTML = '';
+            if (items.length === 0) {{
+                document.getElementById('empty-msg').style.display = 'block';
+                return;
+            }}
+            document.getElementById('empty-msg').style.display = 'none';
+
+            items.forEach(r => {{
+                const tr = document.createElement('tr');
+                tr.innerHTML = `
+                    <td><strong>${{escapeHtml(r.ORGANIZATION)}}</strong></td>
+                    <td><code>${{escapeHtml(r.PROJECT_ID)}}</code></td>
+                    <td>${{getTypeBadge(r.TIPO_RECURSO)}}</td>
+                    <td>${{getRiskBadge(r.NIVEL_RISCO)}}</td>
+                    <td>${{escapeHtml(r.MOTIVO)}}</td>
+                    <td class="resource-cell">${{escapeHtml(r.RECURSO)}}</td>
+                `;
+                tbody.appendChild(tr);
+            }});
+        }}
+
+        function filterTable() {{
+            const q = document.getElementById('search-input').value.toLowerCase();
+            const fType = document.getElementById('filter-type').value;
+            const fRisk = document.getElementById('filter-risk').value;
+
+            const filtered = data.filter(r => {{
+                const matchQuery = !q || Object.values(r).some(v => String(v).toLowerCase().includes(q));
+                const matchType = fType === 'ALL' || (r.TIPO_RECURSO || '').toUpperCase() === fType;
+                
+                let matchRisk = true;
+                if (fRisk !== 'ALL') {{
+                    const riskStr = (r.NIVEL_RISCO || '').toUpperCase();
+                    matchRisk = riskStr.includes(fRisk);
+                }}
+
+                return matchQuery && matchType && matchRisk;
+            }});
+
+            renderRows(filtered);
+        }}
+
+        // Inicializar tabela
+        renderRows(data);
+    </script>
+</body>
+</html>
+"""
+
+with open(html_path, 'w', encoding='utf-8') as f:
+    f.write(html_code)
+EOF
+        
+        FULL_HTML_PATH="$(pwd)/$HTML_NAME"
+        echo "🌐 Relatorio HTML salvo: $HTML_NAME"
+        echo "🔗 Acesse via browser: file://$FULL_HTML_PATH"
+        
+        # Opcional: tentar abrir no navegador padrao se interativo
+        if [ -t 0 ]; then
+            command -v xdg-open >/dev/null 2>&1 && xdg-open "$FULL_HTML_PATH" >/dev/null 2>&1 || \
+            command -v open >/dev/null 2>&1 && open "$FULL_HTML_PATH" >/dev/null 2>&1 || true
+        fi
     else
         rm -f "$TEMP_REPORT"
         echo "🗑️ Relatorio descartado."

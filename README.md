@@ -180,9 +180,19 @@ Array simples com os Project IDs:
 
 ---
 
-## 📊 Relatório de Saída (CSV)
+## 📊 Relatórios de Saída (CSV e Dashboard HTML)
 
-Ao final da execução, se forem encontrados riscos, o script gera um relatório em CSV consolidando API Keys e Service Accounts com as seguintes colunas:
+Ao final da execução, se forem encontrados riscos e você optar por salvar (`s`), o script gera automaticamente **dois relatórios** no diretório local atual:
+
+### 1. 🌐 Dashboard HTML Interativo (Visualização no Navegador)
+Um relatório standalone completo em HTML5/CSS3 moderno (tema escuro), sem dependências externas de internet, com:
+- **Cards de Métricas (KPIs)**: Total de achados, riscos Críticos, Altos, Médios e Baixos.
+- **Barra de Pesquisa em Tempo Real**: Filtre por nome de projeto, organização, e-mail de conta de serviço ou nome da chave.
+- **Filtros Rápidos**: Selecione por Tipo de Recurso (`API Key` ou `Service Account`) e por Nível de Risco.
+- **Acesso Imediato**: O terminal exibe um link `file://...` clicável para você abrir diretamente no navegador (Chrome, Edge, Firefox, Safari) e tenta abri-lo automaticamente caso esteja em ambiente com interface gráfica.
+
+### 2. 📑 Relatório CSV Estruturado
+Ideal para importação em ferramentas de auditoria, planilhas ou pipelines de dados, contendo as colunas:
 
 ```csv
 ORGANIZATION,ORG_ID,PROJECT_ID,TIPO_RECURSO,NIVEL_RISCO,MOTIVO,RECURSO
@@ -191,11 +201,11 @@ Minha Empresa,123456789012,projeto-legado,SERVICE_ACCOUNT,2-ALTO,"Role Primitiva
 Minha Empresa,123456789012,projeto-dados,SERVICE_ACCOUNT,3-MEDIO,"Roles Especificas + 1 Chave(s) JSON","etl-runner@projeto-dados.iam.gserviceaccount.com"
 ```
 
-O arquivo é salvo automaticamente no padrão:
-- `relatorio_org_<ID>_<DATA>.csv`
-- `relatorio_projeto_<ID>_<DATA>.csv`
-- `relatorio_lista_<DATA>.csv`
-- `relatorio_global_<DATA>.csv`
+Os arquivos são nomeados e salvos no formato:
+- `relatorio_org_<ID>_<DATA>.html` / `.csv`
+- `relatorio_projeto_<ID>_<DATA>.html` / `.csv`
+- `relatorio_lista_<DATA>.html` / `.csv`
+- `relatorio_global_<DATA>.html` / `.csv`
 
 ---
 
